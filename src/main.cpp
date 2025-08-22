@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -205,6 +206,69 @@ int main(int argc, char *argv[])
                 std::ofstream out(".git/objects/" + dir1 + "/" + dir2, std::ios::binary);
                 out.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
             }
+        }
+        catch (std::exception& e)
+        {
+            std::cerr << e.what() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
+    else if (command == "ls-tree")
+    {
+        try 
+        {
+            if (argc <= 3)
+            {
+                std::cerr << "Invalid argument\n";
+                return EXIT_FAILURE;
+            }
+
+            std::string flag = argv[2];
+            if (flag == "--name-only")
+            {
+                std::string tree_sha = argv[3];
+                std::string dir = tree_sha.substr(0, 2);
+                std::string file = tree_sha.substr(2);
+
+                std::string path = ".git/objects/" + dir + "/" + file;
+
+                std::ifstream objectFile(path, std::ios::binary);
+                if (!objectFile)
+                {
+                    std::cerr << "Can't open the file!\n";
+                    return EXIT_FAILURE;
+                }
+
+                std::vector<unsigned char> compressed((std::istreambuf_iterator<char>(objectFile)), std::istreambuf_iterator<char>());
+
+                auto decompressed = decompress(compressed);
+
+                std::string decompressedConcat(decompressed.begin(), decompressed.end());
+
+                size_t header_end = decompressedConcat.find('\0');
+                if (header_end == std::string::npos)
+                {
+                    std::cerr << "Invalid tree object format\n";
+                    return EXIT_FAILURE;
+                }
+
+                std::string tree_data = decompressedConcat.substr(header_end + 1);
+
+                size_t i = 0;
+                while (i < tree_data.size())
+                {
+                    size_t space_pos = tree_data.find(' ', i);
+                    if (space_pos == std::string::npos) break;
+
+                    size_t null_pos = tree_data.find('\0', space_pos);
+                    if (null_pos == std::string::npos) break;
+
+                    std::string filename = tree_data.substr(space_pos + 1, null_pos - (space_pos + 1));
+                    std::cout << filename << "\n";
+
+                    i = null_pos + 1 + 20;
+                }
+            } 
         }
         catch (std::exception& e)
         {
