@@ -4,6 +4,8 @@
 #include <string>
 #include <zlib.h>
 #include <vector>
+#include <openssl/sha.h>
+#include <iomanip>
 
 std::vector<unsigned char> decompress(const std::vector<unsigned char>& input)
 {
@@ -44,6 +46,21 @@ std::vector<unsigned char> decompress(const std::vector<unsigned char>& input)
 
     return output;
 }
+
+std::vector<unsigned char> compress_data(const std::vector<unsigned char>& input)
+{
+    uLongf compressed_size = compressBound(input.size());
+    std::vector<unsigned char> output(compressed_size);
+
+    if (compress(output.data(), &compressed_size, input.data(), input.size()) != Z_OK)
+    {
+        throw std::runtime_error("Compression failed");
+    }
+
+    output.resize(compressed_size);
+    return output;
+}
+
 
 int main(int argc, char *argv[])
 {
@@ -102,7 +119,7 @@ int main(int argc, char *argv[])
             {
                 std::string blob = argv[3];
                 std::string dir1 = blob.substr(0, 2);
-                std::string file = blob.substr(2, blob.size());
+                std::string file = blob.substr(2);
 
                 std::string directory = ".git/objects/" + dir1 + "/" + file;
 
@@ -134,6 +151,62 @@ int main(int argc, char *argv[])
 
         }
         catch (const std::filesystem::filesystem_error& e)
+        {
+            std::cerr << e.what() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
+    else if (command == "hash-object")
+    {
+        try 
+        {
+            if (argc <= 3)
+            {
+                std::cerr << "Invalid argument\n";
+                return EXIT_FAILURE;
+            }
+
+            std::string flag = argv[2];
+
+            if (flag == "-w")
+            {
+                std::string path = argv[3];
+
+                std::ifstream file(path);
+                if (!file.is_open())
+                {
+                    std::cerr << "Can't open the file!\n";
+                    return EXIT_FAILURE;
+                }
+
+                std::string data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+
+                std::string blob_header = "blob " + std::to_string(data.size()) + '\0';
+                std::string blob_data = blob_header + data;
+
+                unsigned char hash[SHA_DIGEST_LENGTH];
+                SHA1(reinterpret_cast<const unsigned char*>(blob_data.data()), blob_data.size(), hash);
+
+                std::ostringstream oss;
+                for (int i = 0; i < SHA_DIGEST_LENGTH; i++)
+                {
+                    oss << std::hex << std::setw(2) << std::setfill('0') << (int)hash[i];
+                }
+                std::string hexString = oss.str();
+                std::string dir1 = hexString.substr(0, 2);
+                std::string dir2 = hexString.substr(2);
+
+                std::cout << hexString << std::endl;
+
+                std::filesystem::create_directories(".git/objects/" + dir1);
+
+                std::vector<unsigned char> compressed = compress_data(std::vector<unsigned char>(blob_data.begin(), blob_data.end()));
+
+                std::ofstream out(".git/objects/" + dir1 + "/" + dir2, std::ios::binary);
+                out.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
+            }
+        }
+        catch (std::exception& e)
         {
             std::cerr << e.what() << "\n";
             return EXIT_FAILURE;
