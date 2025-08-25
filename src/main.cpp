@@ -1,3 +1,4 @@
+#include <cinttypes>
 #include <cstddef>
 #include <iostream>
 #include <filesystem>
@@ -7,6 +8,7 @@
 #include <vector>
 #include <openssl/sha.h>
 #include <iomanip>
+#include <algorithm>
 
 std::vector<unsigned char> decompress(const std::vector<unsigned char>& input)
 {
@@ -62,6 +64,94 @@ std::vector<unsigned char> compress_data(const std::vector<unsigned char>& input
     return output;
 }
 
+std::string sha1_to_hex(const unsigned char* hash)
+{
+    std::ostringstream oss;
+    for (int i = 0; i < 20; i++)
+        oss << std::hex << std::setw(2) << std::setfill('0') << (int)hash[i];
+
+    return oss.str();
+}
+
+std::string write_blob(const std::filesystem::path& file_path) 
+{
+    std::ifstream file(file_path, std::ios::binary);
+    std::string data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string header = "blob " + std::to_string(data.size()) + '\0';
+    std::string store = header + data;
+
+    unsigned char hash[20];
+    SHA1(reinterpret_cast<const unsigned char*>(store.c_str()), store.size(), hash);
+    std::string hex_hash = sha1_to_hex(hash);
+
+    std::vector<unsigned char> compressed = compress_data({store.begin(), store.end()});
+    std::filesystem::path object_path = ".git/objects/" + hex_hash.substr(0,2) + "/" + hex_hash.substr(2);
+    std::filesystem::create_directories(object_path.parent_path());
+    std::ofstream obj_file(object_path, std::ios::binary);
+    obj_file.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
+
+    return hex_hash;
+}
+
+std::string write_tree(const std::filesystem::path& path) 
+{
+    struct Entry 
+    {
+        std::string mode;
+        std::string name;
+        std::vector<unsigned char> sha_bin;
+    };
+    std::vector<Entry> entries;
+
+    for (auto& entry : std::filesystem::directory_iterator(path)) 
+    {
+        if (entry.path().filename() == ".git") continue;
+
+        if (entry.is_regular_file()) 
+        {
+            std::string sha_hex = write_blob(entry.path());
+            std::vector<unsigned char> sha_bin;
+            for (size_t i = 0; i < 40; i += 2)
+                sha_bin.push_back(std::stoi(sha_hex.substr(i, 2), nullptr, 16));
+            entries.push_back({"100644", entry.path().filename().string(), sha_bin});
+        } 
+        else if (entry.is_directory()) 
+        {
+            std::string sha_hex = write_tree(entry.path());
+            std::vector<unsigned char> sha_bin;
+            for (size_t i = 0; i < 40; i += 2)
+                sha_bin.push_back(std::stoi(sha_hex.substr(i, 2), nullptr, 16));
+            entries.push_back({"40000", entry.path().filename().string(), sha_bin});
+        }
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) 
+    {
+        return a.name < b.name;
+    });
+
+    std::string tree_content;
+    for (const auto& e : entries) 
+    {
+        tree_content += e.mode + " " + e.name + '\0';
+        tree_content.insert(tree_content.end(), e.sha_bin.begin(), e.sha_bin.end());
+    }
+
+    std::string header = "tree " + std::to_string(tree_content.size()) + '\0';
+    std::string store = header + tree_content;
+
+    unsigned char hash[20];
+    SHA1(reinterpret_cast<const unsigned char*>(store.c_str()), store.size(), hash);
+    std::string hex_hash = sha1_to_hex(hash);
+
+    std::vector<unsigned char> compressed = compress_data({store.begin(), store.end()});
+    std::filesystem::path object_path = ".git/objects/" + hex_hash.substr(0,2) + "/" + hex_hash.substr(2);
+    std::filesystem::create_directories(object_path.parent_path());
+    std::ofstream obj_file(object_path, std::ios::binary);
+    obj_file.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
+
+    return hex_hash;
+}
 
 int main(int argc, char *argv[])
 {
@@ -270,6 +360,19 @@ int main(int argc, char *argv[])
                 }
             } 
         }
+        catch (std::exception& e)
+        {
+            std::cerr << e.what() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
+    else if (command == "write-tree")
+    {
+        try 
+        {
+            std::string hash = write_tree(".");
+            std::cout << hash;
+        } 
         catch (std::exception& e)
         {
             std::cerr << e.what() << "\n";
