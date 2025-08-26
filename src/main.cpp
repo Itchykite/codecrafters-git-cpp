@@ -9,6 +9,7 @@
 #include <openssl/sha.h>
 #include <iomanip>
 #include <algorithm>
+#include <ctime>
 
 std::vector<unsigned char> decompress(const std::vector<unsigned char>& input)
 {
@@ -373,6 +374,97 @@ int main(int argc, char *argv[])
             std::string hash = write_tree(".");
             std::cout << hash;
         } 
+        catch (std::exception& e)
+        {
+            std::cerr << e.what() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
+    else if (command == "commit-tree")
+    {
+        try 
+        {
+            std::string flag = argv[3];
+            if (flag == "-m")
+            {
+                if (argc <= 4)
+                {
+                    std::cerr << "Invalid argument\n";
+                    std::cerr << "Try: ./your_program.sh commit-tree <tree_sha> -m <message>\n";
+                    return 0;
+                }
+                std::string tree_sha = argv[2];
+                std::string message = argv[4];
+
+                std::ostringstream commit; 
+                commit << "tree " << tree_sha << "\n";
+                commit << "author " << "You you@example.com\n";
+                commit << "committer " << "You you@example.com\n";
+                commit << "\n";
+                commit << message;
+
+                unsigned char hash[SHA_DIGEST_LENGTH];
+                SHA1(reinterpret_cast<const unsigned char*>(commit.str().c_str()), commit.str().size(), hash);
+                std::string hex_hash = sha1_to_hex(hash);
+
+                std::vector<unsigned char> compressed = compress_data({commit.str().begin(), commit.str().end()});
+                std::filesystem::path object_path = ".git/objects/" + hex_hash.substr(0,2) + "/" + hex_hash.substr(2);
+                std::filesystem::create_directories(object_path.parent_path());
+                std::ofstream obj_file(object_path, std::ios::binary);
+                obj_file.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
+
+                std::cout << hex_hash << "\n";
+            }
+            else if(flag == "-p")
+            {
+                if (argc <= 6)
+                {
+                    std::cerr << "Invalid argument\n";
+                    std::cerr << "Try: ./your_program.sh commit-tree <tree_sha> -p <commit-sha> -m <message>\n";
+                    return 0;
+                }
+                std::string tree_sha = argv[2];
+                std::string commit_flag = argv[5];
+                std::string commit_sha = argv[4];
+
+                if (commit_flag != "-m")
+                {
+                    std::cerr << "Invalid flag\n";
+                    std::cerr << "Try: ./your_program.sh commit-tree <tree_sha> -p <commit-sha> -m <message>\n";
+                    return EXIT_FAILURE;
+                }
+
+                std::string message = argv[6];
+
+                std::ostringstream commit; 
+                commit << "tree " << tree_sha << "\n";
+                commit << "parent " << commit_sha << "\n";
+                commit << "author You <you@example.com> " << std::time(nullptr) << " +0000\n";
+                commit << "committer You <you@example.com> " << std::time(nullptr) << " +0000\n";
+                commit << "\n";
+                commit << message << "\n";
+
+                std::string commit_body = commit.str();
+                std::string header = "commit " + std::to_string(commit_body.size()) + '\0';
+                std::string store = header + commit_body;                unsigned char hash[SHA_DIGEST_LENGTH];
+
+                SHA1(reinterpret_cast<const unsigned char*>(store.c_str()), store.size(), hash);
+                std::string hex_hash = sha1_to_hex(hash);
+
+                std::vector<unsigned char> compressed = compress_data({store.begin(), store.end()});
+                std::filesystem::path object_path = ".git/objects/" + hex_hash.substr(0,2) + "/" + hex_hash.substr(2);
+                std::filesystem::create_directories(object_path.parent_path());
+                std::ofstream obj_file(object_path, std::ios::binary);
+                obj_file.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
+
+                std::cout << hex_hash << "\n";
+            }
+            else 
+            {
+                std::cerr << "Invalid argument\n";
+                return EXIT_FAILURE;
+            }
+        }
         catch (std::exception& e)
         {
             std::cerr << e.what() << "\n";
