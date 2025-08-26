@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <ctime>
+#include <curl/curl.h>
 
 std::vector<unsigned char> decompress(const std::vector<unsigned char>& input)
 {
@@ -152,6 +153,32 @@ std::string write_tree(const std::filesystem::path& path)
     obj_file.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
 
     return hex_hash;
+}
+
+size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* s)
+{
+    size_t total = size * nmemb;
+    s->append((char*)contents, total);
+    return total;
+}
+
+void extract_packfile_from_sideband(const std::string& response, const std::string& filename) 
+{
+    std::ofstream out(filename, std::ios::binary);
+    size_t i = 0;
+    while (i + 4 <= response.size()) 
+    {
+        std::string len_str = response.substr(i, 4);
+        int pkt_len = std::stoi(len_str, nullptr, 16);
+        if (pkt_len == 0) break; 
+        if (i + pkt_len > response.size()) break;
+        char band = response[i + 4];
+
+        if (band == 1) 
+            out.write(response.data() + i + 5, pkt_len - 5);
+        i += pkt_len;
+    }
+    out.close();
 }
 
 int main(int argc, char *argv[])
@@ -463,6 +490,124 @@ int main(int argc, char *argv[])
             {
                 std::cerr << "Invalid argument\n";
                 return EXIT_FAILURE;
+            }
+        }
+        catch (std::exception& e)
+        {
+            std::cerr << e.what() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
+    else if (command == "clone")
+    {
+        try 
+        {
+            if (argc < 4 || argv[2] == nullptr) 
+            {
+                std::cerr << "Invalid argument\n";
+                return EXIT_FAILURE;
+            }
+
+            CURL* curl = curl_easy_init(); 
+            if (!curl) return EXIT_FAILURE;
+
+            std::string git_url = argv[2];
+            std::string dir = argv[3];
+
+            if (git_url.empty() || dir.empty())
+            { 
+                std::cerr << "Invalid argument: string is empty\n";
+                return EXIT_FAILURE;
+            }
+            
+            if (git_url.find(".git") == std::string::npos)
+            {
+                git_url += ".git";
+            }
+            
+            std::string clone_url = git_url + "/info/refs?service=git-upload-pack";
+
+            std::string result;
+            curl_easy_setopt(curl, CURLOPT_URL, clone_url.c_str());
+            curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &result);
+
+            CURLcode res = curl_easy_perform(curl);
+            curl_easy_cleanup(curl);
+
+            if (res != CURLE_OK)
+            {
+                std::cerr << "Curl failed: " << curl_easy_strerror(res) << "\n";
+                return EXIT_FAILURE;
+            }
+
+            size_t pos = result.find(" refs/heads/main");
+            std::string sha;
+            if (pos != std::string::npos && pos >= 40)
+            {
+                sha = result.substr(pos - 40, 40);
+                std::cout << sha << "\n";
+            }
+            else 
+            {
+                std::cerr << "Failed to find commit SHA\n";
+                return EXIT_FAILURE;
+            }
+
+            auto pkt_line = [](const std::string& payload)
+            {
+                std::ostringstream oss;
+                oss << std::setw(4) << std::setfill('0') << std::hex << (payload.size() + 4) << payload;
+                return oss.str();
+            };
+
+            std::string want_line = "want " + sha + " multi_ack_detailed side-band-64k thin-pack ofs-delta agent=git/2.0.0\n";
+            std::string done_line = "done\n";
+            std::string post_url = git_url + "/git-upload-pack";
+            std::string body = pkt_line(want_line) + "0000" + pkt_line(done_line);
+
+            curl = curl_easy_init();
+            std::string post_result;
+            curl_easy_setopt(curl, CURLOPT_URL, post_url.c_str());
+            curl_easy_setopt(curl, CURLOPT_POST, 1L);
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, body.size());
+            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &post_result);
+
+            struct curl_slist *headers = NULL;
+            headers = curl_slist_append(headers, "Content-Type: application/x-git-upload-pack-request");
+            headers = curl_slist_append(headers, "Accept: application/x-git-upload-pack-result");
+            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+
+            res = curl_easy_perform(curl);
+            curl_easy_cleanup(curl);
+            curl_slist_free_all(headers);
+
+            if (res != CURLE_OK)
+            {
+                std::cerr << "Curl POST failed: " << curl_easy_strerror(res) << "\n";
+                return EXIT_FAILURE;
+            }
+
+            std::filesystem::create_directory(dir);
+            extract_packfile_from_sideband(post_result, dir + "/received.pack");
+                        
+            std::string git_dir = "git unpack-objects < " + dir + "/received.pack"; 
+            FILE* pipe = popen(git_dir.c_str(), "r");
+            if (!pipe)
+            {
+                std::cerr << "popen failed\n";
+            }
+            else 
+            {
+                char buffer[128];
+                while (fgets(buffer, sizeof(buffer), pipe) != nullptr) 
+                {
+                    std::cout << buffer;
+                }
+                int ret = pclose(pipe);
             }
         }
         catch (std::exception& e)
